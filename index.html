@@ -1,0 +1,1480 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <!--
+    手機人像實戰室：5 單元互動微課 v9（完整優化版）
+    功能重點：
+    1. 真實倍鏡縮放系統 (0.5× / 1× / 2× / 3× 按鈕列 + 滑桿連動 + 右上角即時倍鏡徽章)
+    2. 防止底部倍鏡列被較矮視窗擠掉 (flex-shrink: 0 + 明確 min-height 與安全邊界)
+    3. 智慧鏡頭錯誤偵測：自動區分「非 HTTPS 安全環境」、「瀏覽器不支援」、「未授權相機權限」與「找不到鏡頭」並給予對應指引
+    4. 統一媒體圖層管理 syncMediaLayerVisibility()，避免底稿 / 上傳照片 / 即時鏡頭重疊
+    5. 單元 2（主體突顯）與單元 4（全身比例）倍鏡連動評分回饋
+    純前端單一 HTML / CSS / JS · 零 API Key
+  -->
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>手機人像實戰室：5 單元互動微課 v9</title>
+  <!-- Tailwind CSS CDN -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            appleyellow: '#FFD60A',
+            darkroom: '#0B0B0D',
+            surface: '#1C1C1E',
+            surface2: '#28282C'
+          },
+          fontFamily: {
+            sans: ['-apple-system', 'BlinkMacSystemFont', '"SF Pro Display"', 'Inter', '"Noto Sans TC"', 'sans-serif']
+          }
+        }
+      }
+    }
+  </script>
+  <!-- Google Fonts: Inter 與 Noto Sans TC -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Noto+Sans+TC:wght@400;500;700;900&display=swap" rel="stylesheet">
+  <style>
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      margin: 0; padding: 0; height: 100%; width: 100%;
+      background-color: #070709; color: #F5F5F7; overflow: hidden;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Inter", "Noto Sans TC", sans-serif;
+    }
+    .ambient-bg { background: radial-gradient(circle at 50% 42%, #19191E 0%, #070709 76%); }
+    .studio-shell {
+      width: 100%; height: 100dvh; max-width: 440px; margin: 0 auto;
+      background: #0B0B0D; display: flex; flex-direction: column;
+      position: relative; overflow: hidden;
+    }
+    @media (min-width: 520px) and (min-height: 760px) {
+      .studio-shell {
+        height: min(94dvh, 910px); border-radius: 44px;
+        border: 1.5px solid rgba(255, 255, 255, 0.14);
+        box-shadow: 0 32px 92px rgba(0, 0, 0, 0.92), 0 0 0 6px #141418;
+      }
+    }
+    .modal-hidden { display: none !important; pointer-events: none !important; visibility: hidden !important; }
+    .modal-open { display: flex !important; pointer-events: auto !important; visibility: visible !important; }
+    .modal-scroll-area { flex: 1 1 auto; overflow-y: auto; -webkit-overflow-scrolling: touch; }
+    .modal-footer-safe { flex-shrink: 0; padding: 12px 16px calc(16px + env(safe-area-inset-bottom)) 16px; }
+    button, .tap-target { touch-action: manipulation; cursor: pointer; }
+    .no-scrollbar::-webkit-scrollbar { display: none; }
+    .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
+
+    @keyframes shutterFlash { 0% { opacity: 0; } 30% { opacity: 0.92; } 100% { opacity: 0; } }
+    .shutter-flash { animation: shutterFlash 0.24s ease-out forwards; }
+
+    @keyframes focusPop {
+      0% { transform: translate(-50%, -50%) scale(1.3); opacity: 0.5; }
+      50% { transform: translate(-50%, -50%) scale(0.95); opacity: 1; }
+      100% { transform: translate(-50%, -50%) scale(1); opacity: 1; }
+    }
+    .focus-pop { animation: focusPop 0.24s cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+
+    .ev-slider-track { width: 2px; height: 108px; background: rgba(255, 214, 10, 0.45); position: relative; border-radius: 9999px; }
+    .ev-sun-knob {
+      position: absolute; left: 50%; transform: translate(-50%, -50%);
+      width: 32px; height: 32px; border-radius: 9999px;
+      display: flex; align-items: center; justify-content: center;
+      color: #FFD60A; background: rgba(11, 11, 13, 0.9);
+      border: 1.5px solid rgba(255, 214, 10, 0.75);
+      cursor: ns-resize; touch-action: none;
+    }
+
+    #portrait-blur-layer {
+      backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+      mask-image: radial-gradient(ellipse 38% 44% at 50% 42%, transparent 46%, black 100%);
+      -webkit-mask-image: radial-gradient(ellipse 38% 44% at 50% 42%, transparent 46%, black 100%);
+      pointer-events: none;
+    }
+
+    input[type="range"].ios-slider {
+      -webkit-appearance: none; appearance: none; width: 100%; height: 4px;
+      background: rgba(255, 255, 255, 0.22); border-radius: 9999px; outline: none;
+    }
+    input[type="range"].ios-slider::-webkit-slider-thumb {
+      -webkit-appearance: none; appearance: none; width: 20px; height: 20px;
+      border-radius: 9999px; background: #FFD60A; cursor: pointer;
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.55);
+    }
+    input[type="range"].ios-slider::-moz-range-thumb {
+      width: 20px; height: 20px; border-radius: 9999px; background: #FFD60A; border: none; cursor: pointer;
+    }
+
+    /* 倍鏡按鈕樣式：固定高度防止被壓縮 */
+    #lens-row {
+      flex-shrink: 0;
+      min-height: 40px;
+    }
+    .lens-btn {
+      min-width: 48px; height: 36px; border-radius: 9999px;
+      background: #1C1C1E; border: 1.5px solid rgba(255, 255, 255, 0.22);
+      color: #FFFFFF; font-size: 12px; font-weight: 700;
+      display: inline-flex; align-items: center; justify-content: center;
+      transition: all 150ms cubic-bezier(0.22, 1, 0.36, 1);
+      flex-shrink: 0;
+    }
+    .lens-btn:hover { border-color: rgba(255, 214, 10, 0.7); }
+    .lens-btn.active {
+      background: #FFD60A; border-color: #FFD60A; color: #000000;
+      transform: scale(1.06);
+      box-shadow: 0 0 12px rgba(255, 214, 10, 0.45);
+    }
+    .shutter-btn:active .shutter-inner { transform: scale(0.88); }
+
+    /* 平滑縮放與位移回饋 */
+    #photo-stage { transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1), filter 120ms ease; will-change: transform, filter; }
+  </style>
+</head>
+<body class="ambient-bg flex items-center justify-center">
+
+  <div class="studio-shell">
+
+    <!-- ==================== 頂部控制列與 5 單元導覽 ==================== -->
+    <header class="shrink-0 px-3 pt-2.5 pb-1.5 bg-darkroom/95 z-20 flex flex-col gap-1.5 border-b border-white/5">
+      <div class="flex items-center justify-between gap-1">
+        <div class="flex items-center gap-1">
+          <button type="button" id="btn-cam" onclick="toggleCamera()" title="開啟或關閉即時鏡頭" class="min-h-[36px] px-2.5 rounded-full border border-white/20 bg-surface text-[11px] font-medium text-white/90 flex items-center gap-1.5 hover:border-appleyellow transition">
+            <span id="cam-dot" class="w-1.5 h-1.5 rounded-full bg-white/40"></span>
+            <span id="cam-label">鏡頭</span>
+          </button>
+
+          <button type="button" id="btn-grid-menu" onclick="cycleGridMode()" title="切換網格輔助線" class="min-h-[36px] px-2.5 rounded-full border border-white/20 bg-surface text-[11px] font-medium text-white/90 flex items-center gap-1 hover:border-appleyellow transition">
+            <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/><line x1="15" y1="3" x2="15" y2="21"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="3" y1="15" x2="21" y2="15"/>
+            </svg>
+            <span id="grid-label">網格:關</span>
+          </button>
+
+          <button type="button" id="btn-level" onclick="toggleLevel()" title="水平儀" class="min-h-[36px] px-2.5 rounded-full border border-white/20 bg-surface text-[11px] font-medium text-white/90 hover:border-appleyellow transition">
+            水平
+          </button>
+        </div>
+
+        <div class="flex items-center gap-1">
+          <div class="min-h-[36px] px-2.5 rounded-full bg-surface border border-white/10 flex items-center gap-1 text-[11px] font-mono">
+            <span class="text-appleyellow font-bold">EV</span>
+            <span id="top-ev-value" class="text-white tabular-nums">+0.0</span>
+          </div>
+          <button type="button" id="btn-drawer" onclick="toggleDrawer()" title="展開微調滑桿" class="min-h-[36px] px-2.5 rounded-full bg-surface border border-white/20 text-[11px] font-medium text-white/95 hover:border-appleyellow transition flex items-center gap-1">
+            <span>🎛</span>
+            <span>微調</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- 5 單元膠囊切換（預設全開免解鎖） -->
+      <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar bg-surface p-1 rounded-full border border-white/10">
+        <button type="button" onclick="selectUnit(1)" id="tab-u1" class="shrink-0 min-h-[34px] px-3 rounded-full text-[11px] font-bold bg-appleyellow text-black transition">1.逆光救臉</button>
+        <button type="button" onclick="selectUnit(2)" id="tab-u2" class="shrink-0 min-h-[34px] px-3 rounded-full text-[11px] font-medium text-white/80 hover:text-white transition">2.主體突顯</button>
+        <button type="button" onclick="selectUnit(3)" id="tab-u3" class="shrink-0 min-h-[34px] px-3 rounded-full text-[11px] font-medium text-white/80 hover:text-white transition">3.三分眼神</button>
+        <button type="button" onclick="selectUnit(4)" id="tab-u4" class="shrink-0 min-h-[34px] px-3 rounded-full text-[11px] font-medium text-white/80 hover:text-white transition">4.全身比例</button>
+        <button type="button" onclick="selectUnit(5)" id="tab-u5" class="shrink-0 min-h-[34px] px-3 rounded-full text-[11px] font-medium text-white/80 hover:text-white transition">5.冷暖氛圍</button>
+      </div>
+
+      <!-- 1 行核心口訣 ＋ X/5 完成進度 -->
+      <div class="flex items-center justify-between gap-2 px-1">
+        <div id="unit-mantra" class="text-[11px] text-appleyellow font-medium truncate">
+          點臉對焦 → 上下拖曳小太陽拉亮 EV
+        </div>
+        <span id="progress-badge" class="shrink-0 text-[10px] font-mono px-2 py-0.5 rounded-full bg-surface border border-white/10 text-white/85">
+          0/5
+        </span>
+      </div>
+    </header>
+
+    <!-- ==================== 中央 3:4 取景窗 ==================== -->
+    <main class="flex-1 min-h-0 flex items-center justify-center px-2 py-1.5 bg-darkroom relative overflow-hidden">
+      <div id="viewfinder" class="relative w-full h-full max-h-full aspect-[3/4] mx-auto overflow-hidden bg-[#141417] rounded-2xl border border-white/10 select-none cursor-grab active:cursor-grabbing">
+
+        <!-- 影像位移 / 真實倍鏡縮放 / 濾鏡層 -->
+        <div id="photo-stage" class="absolute inset-0 w-full h-full origin-center" style="transform: translate(0px, 0px) scale(1); filter: brightness(0.76) contrast(1.1) saturate(1);">
+          <div id="demo-svg-container" class="w-full h-full pointer-events-none"></div>
+          <img id="user-photo" alt="上傳的真實照片" class="hidden w-full h-full object-cover pointer-events-none">
+          <video id="webcam-video" autoplay playsinline muted class="hidden w-full h-full object-cover pointer-events-none"></video>
+        </div>
+
+        <!-- 色溫冷暖疊加層 -->
+        <div id="temp-overlay" class="absolute inset-0 pointer-events-none z-[5]" style="background: rgba(0, 0, 0, 0); mix-blend-mode: soft-light;"></div>
+
+        <!-- Radial Mask 人像背景虛化層 -->
+        <div id="portrait-blur-layer" class="hidden absolute inset-0 z-10"></div>
+
+        <!-- 網格層：三分法九宮格 -->
+        <div id="grid-thirds" class="hidden absolute inset-0 pointer-events-none z-10">
+          <div class="w-full h-full grid grid-cols-3 grid-rows-3">
+            <div class="border-r border-b border-white/35"></div>
+            <div class="border-r border-b border-white/35"></div>
+            <div class="border-b border-white/35"></div>
+            <div class="border-r border-b border-white/35"></div>
+            <div class="border-r border-b border-white/35"></div>
+            <div class="border-b border-white/35"></div>
+            <div class="border-r border-white/35"></div>
+            <div class="border-r border-white/35"></div>
+            <div></div>
+          </div>
+          <div class="absolute top-1/3 left-1/3 w-2.5 h-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-appleyellow shadow"></div>
+          <div class="absolute top-1/3 left-2/3 w-2.5 h-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-appleyellow shadow"></div>
+        </div>
+
+        <!-- 網格層：黃金比例 -->
+        <div id="grid-golden" class="hidden absolute inset-0 pointer-events-none z-10">
+          <div class="absolute top-0 bottom-0 left-[38.2%] border-l border-appleyellow/70"></div>
+          <div class="absolute top-0 bottom-0 right-[38.2%] border-r border-appleyellow/70"></div>
+          <div class="absolute left-0 right-0 top-[38.2%] border-t border-appleyellow/70"></div>
+          <div class="absolute left-0 right-0 bottom-[38.2%] border-b border-appleyellow/70"></div>
+          <div class="absolute top-[38.2%] left-[38.2%] w-2.5 h-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-appleyellow bg-black/50"></div>
+          <div class="absolute top-[38.2%] right-[38.2%] w-2.5 h-2.5 translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-appleyellow bg-black/50"></div>
+          <span class="absolute top-11 right-2 text-[9px] bg-black/70 text-appleyellow px-1.5 py-0.5 rounded">黃金比例 1:1.618</span>
+        </div>
+
+        <!-- 網格層：關節安全線 -->
+        <div id="grid-safety" class="hidden absolute inset-0 pointer-events-none z-10">
+          <div class="absolute top-0 left-0 right-0 h-[12%] border-b border-dashed border-appleyellow/80 bg-appleyellow/[0.06] flex items-end justify-center pb-0.5">
+            <span class="text-[9px] text-appleyellow bg-black/75 px-1.5 rounded">頭頂留白 10–15%</span>
+          </div>
+          <div class="absolute bottom-0 left-0 right-0 h-[8%] border-t border-dashed border-emerald-400/80 bg-emerald-400/[0.06] flex items-start justify-center pt-0.5">
+            <span class="text-[9px] text-emerald-300 bg-black/75 px-1.5 rounded">腳底貼下緣 5–10%（避切關節）</span>
+          </div>
+        </div>
+
+        <!-- 水平儀 -->
+        <div id="level-overlay" class="hidden absolute inset-0 pointer-events-none z-10 flex items-center justify-center">
+          <div class="w-[68%] flex items-center justify-between">
+            <div class="w-10 h-[1.5px] bg-appleyellow/75"></div>
+            <div class="w-14 h-[2px] bg-appleyellow shadow rounded-full flex items-center justify-center">
+              <span class="text-[9px] text-appleyellow -mt-5 bg-black/70 px-1.5 rounded whitespace-nowrap">水平參考線</span>
+            </div>
+            <div class="w-10 h-[1.5px] bg-appleyellow/75"></div>
+          </div>
+        </div>
+
+        <!-- 黃色對焦框 + EV 小太陽滑軌 -->
+        <div id="focus-reticle" class="hidden absolute z-20 pointer-events-none" style="left: 50%; top: 40%;">
+          <div id="focus-box" class="w-16 h-16 border-[1.5px] border-appleyellow relative shadow-[0_0_6px_rgba(255,214,10,0.45)]">
+            <span class="absolute top-0 left-1/2 -translate-x-1/2 w-[1.5px] h-1.5 bg-appleyellow"></span>
+            <span class="absolute bottom-0 left-1/2 -translate-x-1/2 w-[1.5px] h-1.5 bg-appleyellow"></span>
+            <span class="absolute left-0 top-1/2 -translate-y-1/2 h-[1.5px] w-1.5 bg-appleyellow"></span>
+            <span class="absolute right-0 top-1/2 -translate-y-1/2 h-[1.5px] w-1.5 bg-appleyellow"></span>
+          </div>
+          <div class="absolute left-[76px] top-1/2 -translate-y-1/2 pointer-events-auto flex flex-col items-center">
+            <div id="ev-track" class="ev-slider-track">
+              <div id="ev-knob" class="ev-sun-knob" style="top: 50%;" title="上下拖曳調整曝光 EV">
+                <svg class="w-4 h-4" viewBox="0 0 24 24" fill="currentColor">
+                  <circle cx="12" cy="12" r="4.5"/>
+                  <path d="M12 2v2.5M12 19.5V22M4.22 4.22l1.77 1.77M18.01 18.01l1.77 1.77M2 12h2.5M19.5 12H22M4.22 19.78l1.77-1.77M18.01 5.99l1.77-1.77" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>
+                </svg>
+              </div>
+            </div>
+            <span id="reticle-ev-text" class="mt-1.5 text-[9px] font-mono text-appleyellow bg-black/75 px-1.5 py-0.5 rounded">+0.0 EV</span>
+          </div>
+        </div>
+
+        <!-- 左上角隨時重開題目／任務指引 & 右上角即時倍鏡徽章與狀態徽章 -->
+        <div class="absolute top-2.5 left-2.5 right-2.5 z-20 flex items-center justify-between pointer-events-none">
+          <div class="flex items-center gap-1.5 pointer-events-auto">
+            <button type="button" onclick="openWarmupOverlay()" class="min-h-[30px] px-2.5 rounded-full bg-black/70 backdrop-blur border border-white/20 text-[10px] text-white/95 hover:border-appleyellow transition">
+              查看題目
+            </button>
+            <button type="button" onclick="openGuideOverlay()" class="min-h-[30px] px-2.5 rounded-full bg-black/70 backdrop-blur border border-white/20 text-[10px] text-appleyellow hover:border-appleyellow transition">
+              任務指引
+            </button>
+            <button type="button" onclick="openFinalCheck()" class="min-h-[30px] px-2.5 rounded-full bg-black/70 border border-white/20 text-[10px] text-white/95">
+              通關檢核
+            </button>
+          </div>
+          <div class="flex items-center gap-1">
+            <span id="zoom-badge" class="px-2 py-0.5 rounded-full bg-black/75 border border-appleyellow/60 text-appleyellow text-[10px] font-mono font-bold shadow">
+              1.0×
+            </span>
+            <span id="portrait-badge" class="hidden px-2 py-0.5 rounded-full bg-appleyellow text-black text-[9px] font-bold">
+              人像景深
+            </span>
+            <span id="original-badge" class="hidden px-2 py-0.5 rounded-full bg-white text-black text-[9px] font-bold">
+              檢視原圖
+            </span>
+          </div>
+        </div>
+
+        <!-- 快門白閃層 -->
+        <div id="shutter-flash-layer" class="hidden absolute inset-0 bg-white z-30 pointer-events-none"></div>
+      </div>
+
+      <!-- ==================== 可收合微調抽屜（含背景柔化、倍鏡縮放與按住看原圖） ==================== -->
+      <div id="adjust-drawer" class="hidden absolute bottom-2 left-3 right-3 z-20 bg-[#1C1C1E]/95 backdrop-blur-xl border border-white/15 rounded-2xl p-3.5 shadow-2xl">
+        <div class="flex items-center justify-between mb-2.5">
+          <span class="text-xs font-bold text-appleyellow">微調參數</span>
+          <div class="flex items-center gap-1.5">
+            <button type="button" id="btn-compare-orig" onpointerdown="showOriginal(true)" onpointerup="showOriginal(false)" onpointerleave="showOriginal(false)" onpointercancel="showOriginal(false)" onclick="toggleOriginalClick()" class="min-h-[32px] text-[10px] px-2.5 rounded-full bg-white/10 hover:bg-white/20 text-white transition">
+              按住看原圖
+            </button>
+            <button type="button" onclick="resetAdjustments()" class="min-h-[32px] text-[10px] px-2.5 rounded-full bg-white/10 hover:bg-white/20 text-white/85 transition">
+              一鍵重置
+            </button>
+            <button type="button" onclick="toggleDrawer()" aria-label="關閉微調抽屜" class="min-h-[32px] min-w-[32px] text-white/70 hover:text-white text-base leading-none flex items-center justify-center">&times;</button>
+          </div>
+        </div>
+        <div class="space-y-2.5 text-[11px]">
+          <label class="flex items-center gap-2.5">
+            <span class="w-16 text-white/85 shrink-0">☀️ 亮度</span>
+            <input id="sl-ev" type="range" class="ios-slider flex-1" min="-2.0" max="2.0" step="0.1" value="-0.7" oninput="onSliderEv(this.value)">
+            <span id="lbl-ev" class="w-11 text-right font-mono text-appleyellow">-0.7</span>
+          </label>
+          <label class="flex items-center gap-2.5">
+            <span class="w-16 text-white/85 shrink-0">◐ 對比</span>
+            <input id="sl-contrast" type="range" class="ios-slider flex-1" min="70" max="150" step="1" value="112" oninput="onSliderFilter('contrast', this.value)">
+            <span id="lbl-contrast" class="w-11 text-right font-mono text-white/90">112%</span>
+          </label>
+          <label class="flex items-center gap-2.5">
+            <span class="w-16 text-white/85 shrink-0">🌡 色溫</span>
+            <input id="sl-temp" type="range" class="ios-slider flex-1" min="-50" max="50" step="1" value="0" oninput="onSliderFilter('temp', this.value)">
+            <span id="lbl-temp" class="w-11 text-right font-mono text-white/90">0</span>
+          </label>
+          <label class="flex items-center gap-2.5">
+            <span class="w-16 text-white/85 shrink-0">🎨 飽和</span>
+            <input id="sl-sat" type="range" class="ios-slider flex-1" min="50" max="160" step="1" value="95" oninput="onSliderFilter('sat', this.value)">
+            <span id="lbl-sat" class="w-11 text-right font-mono text-white/90">95%</span>
+          </label>
+          <label class="flex items-center gap-2.5">
+            <span class="w-16 text-white/85 shrink-0">💧 柔化</span>
+            <input id="sl-blur" type="range" class="ios-slider flex-1" min="0" max="16" step="1" value="0" oninput="onSliderBlur(this.value)">
+            <span id="lbl-blur" class="w-11 text-right font-mono text-appleyellow">0px</span>
+          </label>
+          <label class="flex items-center gap-2.5">
+            <span class="w-16 text-white/85 shrink-0">🔍 縮放</span>
+            <input id="sl-zoom" type="range" class="ios-slider flex-1" min="0.5" max="3.0" step="0.05" value="1.0" oninput="onSliderZoom(this.value)">
+            <span id="lbl-zoom" class="w-11 text-right font-mono text-appleyellow">1.0x</span>
+          </label>
+        </div>
+      </div>
+    </main>
+
+    <!-- ==================== 底部操控台（含清晰易點擊的倍鏡按鈕列） ==================== -->
+    <footer class="shrink-0 bg-darkroom pt-2 px-5 z-20 flex flex-col gap-2" style="padding-bottom: calc(14px + env(safe-area-inset-bottom));">
+      <!-- 倍鏡按鈕列：0.5× / 1× / 2× / 3× -->
+      <div id="lens-row" class="flex items-center justify-center gap-2.5 py-0.5" aria-label="倍鏡切換">
+        <button type="button" data-lens="0.5" onclick="onSliderZoom(0.5)" class="lens-btn">0.5×</button>
+        <button type="button" data-lens="1" onclick="onSliderZoom(1)" class="lens-btn active">1×</button>
+        <button type="button" data-lens="2" onclick="onSliderZoom(2)" class="lens-btn">2×</button>
+        <button type="button" data-lens="3" onclick="onSliderZoom(3)" class="lens-btn">3×</button>
+      </div>
+
+      <div class="flex items-center justify-center gap-8 text-[12px] tracking-widest font-semibold">
+        <button type="button" id="mode-photo" onclick="setCameraMode('photo')" class="min-h-[32px] px-3 text-appleyellow transition">照片</button>
+        <button type="button" id="mode-portrait" onclick="setCameraMode('portrait')" class="min-h-[32px] px-3 text-white/70 hover:text-white transition">人像（背景柔化）</button>
+      </div>
+
+      <div class="flex items-center justify-between px-3">
+        <!-- 本機換照 -->
+        <button type="button" onclick="triggerUpload()" title="從相簿換成真實照片" class="flex flex-col items-center gap-0.5 shrink-0 min-w-[48px] group">
+          <div class="relative w-12 h-12 rounded-xl overflow-hidden bg-surface border border-white/25 group-hover:border-appleyellow transition flex items-center justify-center">
+            <img id="album-thumb" alt="相簿縮圖" class="hidden w-full h-full object-cover">
+            <svg id="album-icon" class="w-5 h-5 text-white/85" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+              <rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/>
+            </svg>
+          </div>
+          <span class="text-[10px] text-white/75 group-hover:text-appleyellow">換照</span>
+        </button>
+        <input id="photo-input" type="file" accept="image/*" class="hidden" onchange="handlePhotoUpload(event)">
+
+        <!-- 中央白色大快門鍵 -->
+        <button type="button" onclick="takeShot()" aria-label="拍照" class="shutter-btn w-[70px] h-[70px] rounded-full border-[4px] border-white flex items-center justify-center p-1 transition">
+          <div class="shutter-inner w-full h-full rounded-full bg-white transition-transform duration-100"></div>
+        </button>
+
+        <!-- 女友 / 教練 語氣切換 -->
+        <button type="button" onclick="togglePersona()" title="切換評分語氣" class="flex flex-col items-center gap-0.5 shrink-0 min-w-[48px] group">
+          <div class="w-12 h-12 rounded-full bg-surface border border-white/20 group-hover:border-appleyellow flex items-center justify-center text-xl transition">
+            <span id="persona-emoji">👩🏻</span>
+          </div>
+          <span id="persona-label" class="text-[10px] text-appleyellow">女友</span>
+        </button>
+      </div>
+    </footer>
+
+    <!-- ==================== 訊息提示 Toast ==================== -->
+    <div id="toast" class="modal-hidden fixed top-24 left-1/2 -translate-x-1/2 z-[70] px-4 py-2 rounded-full bg-[#2C2C2E]/95 border border-white/15 text-xs text-white shadow-xl whitespace-nowrap max-w-[92%] truncate"></div>
+  </div>
+
+  <!-- ==================== 拍下後預覽：按「評分」才打分數 ==================== -->
+  <div id="review-overlay" class="modal-hidden fixed inset-0 z-40 items-end justify-center p-4" style="padding-bottom: calc(20px + env(safe-area-inset-bottom));">
+    <div class="w-full max-w-[420px] rounded-3xl bg-[#1C1C1E] border border-white/15 p-3 shadow-2xl">
+      <p class="text-center text-xs text-white/80 mb-2">已拍下，看一下畫面</p>
+      <div class="flex gap-2.5">
+        <button type="button" onclick="retakeShot()" class="flex-1 min-h-[48px] rounded-2xl bg-white/10 text-white font-semibold text-sm">重拍</button>
+        <button type="button" onclick="scoreShot()" class="flex-1 min-h-[48px] rounded-2xl bg-appleyellow text-black font-bold text-sm">評分</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== Step 1｜暖身選擇題（獨立覆蓋層） ==================== -->
+  <div id="warmup-overlay" class="modal-open fixed inset-0 z-40 bg-black/78 backdrop-blur-sm items-center justify-center p-4">
+    <div class="w-full max-w-[420px] max-h-[86dvh] bg-[#1C1C1E] border border-white/15 rounded-3xl shadow-2xl flex flex-col overflow-hidden">
+      <div class="modal-scroll-area p-5">
+        <div class="flex items-center justify-between gap-2 mb-3">
+          <span id="wu-tag" class="px-2.5 py-1 rounded-full bg-appleyellow/15 border border-appleyellow/40 text-[11px] font-bold text-appleyellow tracking-wide">
+            Step 1 · 單元 1 暖身題
+          </span>
+          <button type="button" onclick="skipToGuide()" class="min-h-[44px] px-2 text-xs text-white/60 hover:text-white underline transition shrink-0">
+            略過題目
+          </button>
+        </div>
+        <h2 id="wu-question" class="text-[16px] font-bold text-white leading-relaxed mb-4"></h2>
+        <div id="wu-options" class="flex flex-col gap-2.5"></div>
+        <div id="wu-feedback" class="hidden mt-3.5 p-3 rounded-xl text-xs leading-relaxed"></div>
+      </div>
+      <div class="modal-footer-safe bg-[#1C1C1E] border-t border-white/10">
+        <button type="button" id="btn-wu-confirm" onclick="confirmWarmup()" disabled class="w-full min-h-[48px] rounded-2xl bg-white/10 text-white/40 font-bold text-sm transition cursor-not-allowed">
+          確定答案
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== Step 2｜任務指引層 ==================== -->
+  <div id="guide-overlay" class="modal-hidden fixed inset-0 z-40 bg-black/50 backdrop-blur-[2px] items-center justify-center p-4">
+    <div class="w-full max-w-[420px] max-h-[86dvh] bg-[#1C1C1E]/95 border border-appleyellow/40 rounded-3xl shadow-2xl flex flex-col overflow-hidden">
+      <div class="modal-scroll-area p-5">
+        <div class="flex items-center justify-between mb-2.5">
+          <span class="px-2.5 py-1 rounded-full bg-appleyellow text-black text-[11px] font-bold tracking-wide">
+            Step 2 · 任務指引
+          </span>
+          <span id="guide-unit-label" class="text-[11px] font-mono text-white/55">UNIT 1 / 5</span>
+        </div>
+        <h3 id="guide-title" class="text-lg font-bold text-white mb-3"></h3>
+        <div id="guide-steps" class="flex flex-col gap-2.5 mb-3.5"></div>
+        <div class="p-3.5 rounded-2xl bg-appleyellow/10 border border-appleyellow/30 text-xs sm:text-[13px] text-appleyellow leading-relaxed">
+          <span class="font-bold">💡 現實拍照提醒：</span>
+          <span id="guide-tip"></span>
+        </div>
+      </div>
+      <div class="modal-footer-safe bg-[#1C1C1E] border-t border-white/10 flex items-center gap-2.5">
+        <button type="button" onclick="openWarmupOverlay()" class="min-h-[48px] px-4 rounded-2xl bg-white/10 hover:bg-white/15 text-white text-xs sm:text-sm font-medium transition">
+          回題目
+        </button>
+        <button type="button" onclick="startPractice()" class="flex-1 min-h-[48px] rounded-2xl bg-appleyellow hover:brightness-105 text-black font-bold text-sm transition">
+          開始實作 →
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== Step 4｜快門評分結果卡 ==================== -->
+  <div id="result-modal" class="modal-hidden fixed inset-0 z-50 bg-black/84 backdrop-blur-md items-center justify-center p-4">
+    <div class="w-full max-w-[420px] max-h-[86dvh] bg-surface border border-white/15 rounded-3xl shadow-2xl flex flex-col overflow-hidden">
+      <div class="modal-scroll-area p-5">
+        <div class="flex items-start justify-between gap-2 border-b border-white/10 pb-3 mb-3">
+          <div>
+            <span id="res-badge" class="inline-block px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-appleyellow text-black mb-1">拍攝達標</span>
+            <h3 id="res-title" class="text-base font-bold text-white">單元 1 拍攝檢核</h3>
+          </div>
+          <div class="text-right shrink-0">
+            <span id="res-score" class="text-3xl font-bold text-appleyellow tabular-nums leading-none">85</span>
+            <span class="text-[10px] text-white/50 block">/ 100 分</span>
+          </div>
+        </div>
+
+        <div class="p-3.5 rounded-2xl bg-black/45 border border-white/10 mb-3">
+          <div class="flex items-center justify-between mb-1">
+            <span id="res-persona-tag" class="text-[11px] font-bold text-appleyellow">毒舌女友視角</span>
+            <button type="button" onclick="switchPersonaInModal()" class="min-h-[32px] px-2 text-xs text-white/70 hover:text-appleyellow underline">切換語氣</button>
+          </div>
+          <p id="res-quote" class="text-xs sm:text-[13px] text-white/95 leading-relaxed"></p>
+        </div>
+
+        <ul id="res-bullets" class="flex flex-col gap-2 mb-3 text-xs"></ul>
+
+        <div id="all-done-banner" class="hidden mb-3 p-3 rounded-2xl bg-appleyellow/15 border border-appleyellow/40 text-center text-xs font-bold text-appleyellow">
+          🎉 恭喜完成 5/5 全部單元！接著完成「實拍通關檢核」
+        </div>
+
+        <button type="button" onclick="copyAIPrompt()" class="w-full min-h-[44px] rounded-xl bg-surface2 hover:bg-white/15 border border-white/15 text-xs font-medium text-white/95 transition flex items-center justify-center gap-1.5">
+          <span>📋</span>
+          <span>一鍵複製外部 AI 評分提示詞（Gemini / ChatGPT）</span>
+        </button>
+        <p class="mt-2 text-[11px] text-white/60 leading-relaxed">網頁分數為本機規則式檢核。複製提示詞後請附上實拍照片；AI 建議僅供參考。</p>
+        <button type="button" onclick="openFinalCheck()" class="mt-2 w-full min-h-[44px] rounded-xl border border-appleyellow/50 text-xs font-bold text-appleyellow">實拍通關檢核（五項清單）→</button>
+      </div>
+
+      <div class="modal-footer-safe bg-surface border-t border-white/10 flex items-center gap-2.5">
+        <button type="button" onclick="closeResultModal()" class="flex-1 min-h-[48px] rounded-2xl bg-white/10 hover:bg-white/15 text-white font-semibold text-sm transition">
+          重拍調整
+        </button>
+        <button type="button" id="btn-next-unit" onclick="goNextUnit()" class="flex-1 min-h-[48px] rounded-2xl bg-appleyellow hover:brightness-105 text-black font-bold text-sm transition">
+          下一單元 →
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== 總結性評量：實拍通關檢核 ==================== -->
+  <div id="final-modal" class="modal-hidden fixed inset-0 z-50 bg-black/84 items-center justify-center p-4">
+    <div class="w-full max-w-[420px] max-h-[86dvh] bg-surface border border-white/15 rounded-3xl flex flex-col overflow-hidden">
+      <div class="modal-scroll-area p-5 flex flex-col gap-2">
+        <h3 class="text-base font-bold text-white">實拍通關檢核</h3>
+        <p class="text-xs text-white/75 leading-relaxed">用手機原生相機拍 1 張逆光人像，對照照片逐項勾選。符合 4 項以上即通關，未通關最多再重拍 2 次。</p>
+        <label class="flex items-start gap-3 p-3 rounded-2xl bg-black/45 border border-white/10 cursor-pointer">
+          <input type="checkbox" class="final-item mt-1 w-5 h-5 shrink-0" onchange="updateFinalCheck()">
+          <span><span class="block text-[13px] font-bold text-white">光線均勻</span><span class="block text-[11px] text-white/65">臉部清晰明亮，背景不過度死白</span></span>
+        </label>
+        <label class="flex items-start gap-3 p-3 rounded-2xl bg-black/45 border border-white/10 cursor-pointer">
+          <input type="checkbox" class="final-item mt-1 w-5 h-5 shrink-0" onchange="updateFinalCheck()">
+          <span><span class="block text-[13px] font-bold text-white">主體突出</span><span class="block text-[11px] text-white/65">一眼看到人，背景不搶戲</span></span>
+        </label>
+        <label class="flex items-start gap-3 p-3 rounded-2xl bg-black/45 border border-white/10 cursor-pointer">
+          <input type="checkbox" class="final-item mt-1 w-5 h-5 shrink-0" onchange="updateFinalCheck()">
+          <span><span class="block text-[13px] font-bold text-white">構圖比例合理</span><span class="block text-[11px] text-white/65">眼睛位置舒服，沒有切到關節</span></span>
+        </label>
+        <label class="flex items-start gap-3 p-3 rounded-2xl bg-black/45 border border-white/10 cursor-pointer">
+          <input type="checkbox" class="final-item mt-1 w-5 h-5 shrink-0" onchange="updateFinalCheck()">
+          <span><span class="block text-[13px] font-bold text-white">水平穩定</span><span class="block text-[11px] text-white/65">地平線與建築沒有歪斜</span></span>
+        </label>
+        <label class="flex items-start gap-3 p-3 rounded-2xl bg-black/45 border border-white/10 cursor-pointer">
+          <input type="checkbox" class="final-item mt-1 w-5 h-5 shrink-0" onchange="updateFinalCheck()">
+          <span><span class="block text-[13px] font-bold text-white">色調自然</span><span class="block text-[11px] text-white/65">膚色不過藍、不過橘</span></span>
+        </label>
+        <div id="final-result" class="p-3 rounded-xl text-xs font-bold text-center"></div>
+        <button type="button" onclick="copyAIPrompt()" class="w-full shrink-0 min-h-[44px] rounded-xl bg-surface2 border border-white/15 text-xs text-white">📋 複製 AI 講評提示詞（請附上照片）</button>
+        <p class="text-[11px] text-white/60">AI 建議僅供參考，請以五項清單為準。</p>
+      </div>
+      <div class="modal-footer-safe border-t border-white/10">
+        <button type="button" onclick="setModalVisible('final-modal', false)" class="w-full min-h-[48px] rounded-2xl bg-white/10 text-white font-semibold text-sm">關閉</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // ==================== 5 單元完整資料（v9） ====================
+    const units = {
+      1: {
+        short: '1.逆光救臉',
+        title: '單元 1｜逆光救臉',
+        mantra: '點臉對焦 → 上下拖曳小太陽拉亮 EV (+0.2 ~ +1.3)',
+        defaults: { ev: -0.7, contrast: 112, temp: 0, sat: 95, blur: 0, zoom: 1, mode: 'photo', x: 0, y: 0 },
+        quiz: {
+          q: '窗戶在朋友背後很亮，導致螢幕上的臉黑黑的，拍照當下最快救回來的動作是？',
+          options: [
+            'A. 開閃光燈對著窗戶硬拍',
+            'B. 點擊臉部對焦，再把小太陽（EV）往上滑調亮',
+            'C. 切到 0.5x 超廣角站遠一點',
+            'D. 把手機轉橫拍'
+          ],
+          why: ['閃光燈打在玻璃上容易反光，也改變不了相機是照著亮窗戶測光。', '', '換超廣角不會改變逆光，臉一樣黑，邊緣還容易變形。', '轉橫拍只改變畫幅，不影響曝光。'],
+          answer: 1,
+          mantra: '臉黑先點臉對焦，小太陽往上拉一點最自然。'
+        },
+        guide: {
+          title: '把背光黑臉救回來',
+          steps: [
+            '輕點畫面中的人物臉部，叫出黃色對焦框。',
+            '上下拖曳旁邊的「小太陽 EV」滑軌（或開微調抽屜），將亮度拉到 +0.2 ~ +1.3。'
+          ],
+          tip: '現實拍照遇到逆光，優先「點臉鎖定對焦＋微拉小太陽」，背景微微過曝沒關係，臉清楚最重要。'
+        }
+      },
+      2: {
+        short: '2.主體突顯',
+        title: '單元 2｜主體突顯（背景柔化）',
+        mantra: '切換「人像」或拉動柔化，搭配 1×–2× 倍鏡突顯主體',
+        defaults: { ev: 0.0, contrast: 104, temp: 0, sat: 100, blur: 0, zoom: 1, mode: 'photo', x: 0, y: 0 },
+        quiz: {
+          q: '在雜亂的咖啡廳拍半身照，想讓主角更突出、不讓背景搶戲，哪種做法最有效？',
+          options: [
+            'A. 用 0.5x 把整間店的雜物都收進畫面',
+            'B. 適度移動構圖避開雜物，並開啟「人像」柔化背景',
+            'C. 把飽和度拉到最高',
+            'D. 關閉對焦直接盲拍'
+          ],
+          why: ['超廣角會收進更多雜物，主角反而更小。', '', '高飽和會讓背景顏色更搶眼。', '盲拍容易失焦，也沒處理雜亂背景。'],
+          answer: 1,
+          mantra: '主體突顯的核心是「避雜物＋適度虛化背景」。'
+        },
+        guide: {
+          title: '讓主角從雜亂背景跳出來',
+          steps: [
+            '切換下方模式到「人像（背景柔化）」，或點右上角「🎛 微調」拉動「💧 柔化」。',
+            '使用下方 1× 或 2× 倍鏡適度拉近主體，並拖曳避開背景雜物。'
+          ],
+          tip: '現實中遇到背景太雜亂，切到 2× 望遠或往旁邊移半步，並請主角離背景遠一點，柔化會更自然。'
+        }
+      },
+      3: {
+        short: '3.三分眼神',
+        title: '單元 3｜三分眼神',
+        mantra: '開啟「三分法」或「黃金比例」，拖曳讓雙眼貼近交叉點',
+        defaults: { ev: 0.1, contrast: 102, temp: 0, sat: 100, blur: 0, zoom: 1, mode: 'photo', x: 50, y: 36 },
+        quiz: {
+          q: '開了九宮格（三分法）後，把朋友的雙眼放在哪個位置畫面最耐看？',
+          options: [
+            'A. 畫面正下方的底線',
+            'B. 緊貼最上緣邊框',
+            'C. 上方 1/3 橫線或左右的交叉點附近',
+            'D. 畫面最右下角'
+          ],
+          why: ['眼睛放太低，頭頂會空一大塊，人像往下沉。', '緊貼上緣會顯得壓迫，也容易切到頭。', '', '放在角落容易失去重心，還可能裁到臉。'],
+          answer: 2,
+          mantra: '眼睛放上方三分線，自然留出舒服的呼吸感。'
+        },
+        guide: {
+          title: '用網格把眼神放在黃金位置',
+          steps: [
+            '點左上角「網格」切換到「三分法」或「黃金比例」。',
+            '直接按住畫面拖曳人物，讓雙眼靠近上方三分線的黃色交叉點。'
+          ],
+          tip: '拍人像記得頭頂保留約 10–15% 留白，視線朝向的那一側留空間會更有故事感。'
+        }
+      },
+      4: {
+        short: '4.全身比例',
+        title: '單元 4｜全身比例',
+        mantra: '開「水平」＋「安全線」→ 避免 0.5× 變形，腳底貼下緣 5–10%',
+        defaults: { ev: 0.1, contrast: 104, temp: 0, sat: 100, blur: 0, zoom: 1, mode: 'photo', x: 0, y: -28 },
+        quiz: {
+          q: '幫朋友拍全身照時，哪一個習慣最容易把人拍成五五身？',
+          options: [
+            'A. 把手機降到肚臍高度微仰拍',
+            'B. 開啟水平儀確保建築不歪斜',
+            'C. 站在胸口以上高處俯拍，而且切掉腳踝',
+            'D. 腳底貼近畫面下緣留 5–10%'
+          ],
+          why: ['這是顯高的好習慣，不會造成五五身。', '水平穩定是好習慣，不會壓短比例。', '', '腳貼近下緣能拉長腿部，是正確做法。'],
+          answer: 2,
+          mantra: '手機降到肚臍、腳貼下緣 5–10%，視覺立刻高 10 公分。'
+        },
+        guide: {
+          title: '拍出顯高不歪斜的全身照',
+          steps: [
+            '點上方開啟「水平」，並把「網格」切換到「安全線」。',
+            '維持 1× 以上倍鏡（避免 0.5× 廣角變形），讓腳底靠近底部 5–10% 安全線。'
+          ],
+          tip: '全身照把手機降到肚臍高度稍微微仰，腿部線條會自然延伸。'
+        }
+      },
+      5: {
+        short: '5.冷暖氛圍',
+        title: '單元 5｜冷暖氛圍',
+        mantra: '點右上角「🎛 微調」，調整色溫與對比做出暖意氣色',
+        defaults: { ev: 0.1, contrast: 106, temp: -28, sat: 76, blur: 4, zoom: 1, mode: 'portrait', x: 0, y: 0 },
+        quiz: {
+          q: '室內人像看起來偏冷藍、氣色略蒼白，微調哪兩項最能立刻變溫暖自然？',
+          options: [
+            'A. 適度往暖黃調高「色溫」＋維持自然「飽和／對比」',
+            'B. 把亮度 EV 降到 -2.0',
+            'C. 把色溫拉到更藍',
+            'D. 關掉水平儀'
+          ],
+          why: ['', 'EV 降到 -2.0 只會讓畫面全黑，氣色更差。', '色溫往藍色拉會更冷、更蒼白。', '水平儀只管歪不歪，不影響顏色。'],
+          answer: 0,
+          mantra: '微暖色溫＋自然飽和度，是室內人像最討喜的氣色公式。'
+        },
+        guide: {
+          title: '調出自然紅潤的暖調氣色',
+          steps: [
+            '點右上角「🎛 微調」展開滑桿抽屜。',
+            '將「🌡 色溫」往右拉到暖黃區間 (+10 以上)，並微調飽和與對比至自然狀態。'
+          ],
+          tip: '調整時可以隨時「按住看原圖」對比前後差異，避免不小心拉得太橘或太濃。'
+        }
+      }
+    };
+
+    const gridModes = [
+      { id: 'off', label: '網格:關' },
+      { id: 'thirds', label: '三分法' },
+      { id: 'golden', label: '黃金比例' },
+      { id: 'safety', label: '安全線' }
+    ];
+
+    const state = {
+      unit: 1,
+      selectedOption: null,
+      warmupPassed: false,
+      completed: new Set(),
+      ev: -0.7,
+      contrast: 112,
+      temp: 0,
+      sat: 95,
+      blur: 0,
+      zoom: 1,
+      panX: 0,
+      panY: 0,
+      mode: 'photo',
+      gridIndex: 0,
+      level: false,
+      hasFocused: false,
+      hasRealPhoto: false,
+      camActive: false,
+      camStream: null,
+      persona: 'gf',
+      showingOriginal: false,
+      lastScoreCache: null
+    };
+
+    function setModalVisible(id, show) {
+      const el = document.getElementById(id);
+      if (!el) return;
+      if (show) {
+        el.classList.remove('modal-hidden');
+        el.classList.add('modal-open');
+      } else {
+        el.classList.remove('modal-open');
+        el.classList.add('modal-hidden');
+      }
+    }
+
+    // ==================== 內建向量底稿 ====================
+    function getUnitSVG(u) {
+      if (u === 1) {
+        return `<svg viewBox="0 0 360 480" class="w-full h-full block">
+          <defs>
+            <linearGradient id="u1Win" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#fffef8"/><stop offset="100%" stop-color="#dce4f0"/></linearGradient>
+            <radialGradient id="u1Glow" cx="50%" cy="32%" r="60%"><stop offset="0%" stop-color="#fff" stop-opacity="0.88"/><stop offset="100%" stop-color="#1a1c20" stop-opacity="0"/></radialGradient>
+            <linearGradient id="u1Skin" x1="0.2" y1="0" x2="0.8" y2="1"><stop offset="0%" stop-color="#f2cfb1"/><stop offset="100%" stop-color="#c3916e"/></linearGradient>
+          </defs>
+          <rect width="360" height="480" fill="#23252a"/>
+          <rect x="44" y="24" width="272" height="300" rx="8" fill="url(#u1Win)"/>
+          <line x1="180" y1="24" x2="180" y2="324" stroke="#9aa3ad" stroke-width="5"/>
+          <line x1="44" y1="174" x2="316" y2="174" stroke="#9aa3ad" stroke-width="5"/>
+          <rect width="360" height="480" fill="url(#u1Glow)"/>
+          <rect y="405" width="360" height="75" fill="#1b1918"/>
+          <path d="M90,480 C98,340 135,288 180,288 C225,288 262,340 270,480 Z" fill="#2c2e33"/>
+          <rect x="162" y="242" width="36" height="48" fill="#c79b78"/>
+          <path d="M124,198 C122,126 238,122 240,202 C242,250 226,280 212,288 L148,288 C134,280 124,246 124,198 Z" fill="#201a17" stroke="#fff7e2" stroke-width="2" stroke-opacity="0.65"/>
+          <ellipse cx="180" cy="200" rx="40" ry="49" fill="url(#u1Skin)"/>
+          <path d="M140,184 C144,148 210,146 220,184 C208,164 166,162 140,184 Z" fill="#201a17"/>
+          <ellipse cx="165" cy="196" rx="3.8" ry="2.8" fill="#201a17"/><circle cx="163.8" cy="195" r="1.1" fill="#fff"/>
+          <ellipse cx="195" cy="196" rx="3.8" ry="2.8" fill="#201a17"/><circle cx="193.8" cy="195" r="1.1" fill="#fff"/>
+          <path d="M170,222 Q180,230 190,222" stroke="#99584d" stroke-width="2.2" fill="none" stroke-linecap="round"/>
+        </svg>`;
+      }
+      if (u === 2) {
+        return `<svg viewBox="0 0 360 480" class="w-full h-full block">
+          <defs>
+            <linearGradient id="u2Bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#3d352c"/><stop offset="100%" stop-color="#191716"/></linearGradient>
+            <linearGradient id="u2Sk" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#f3d2b6"/><stop offset="100%" stop-color="#ce9f7a"/></linearGradient>
+          </defs>
+          <rect width="360" height="480" fill="url(#u2Bg)"/>
+          <rect x="14" y="34" width="44" height="210" rx="4" fill="#1e1b18" stroke="#53493e" stroke-width="2"/>
+          <rect x="302" y="56" width="44" height="145" rx="4" fill="#27211b" stroke="#5f5040" stroke-width="2"/>
+          <circle cx="52" cy="310" r="28" fill="#d97706" opacity="0.28"/>
+          <circle cx="316" cy="295" r="22" fill="#fbbf24" opacity="0.22"/>
+          <path d="M98,480 L112,315 C122,276 150,262 180,262 C210,262 238,276 248,315 L262,480 Z" fill="#3a3d42"/>
+          <rect x="162" y="218" width="36" height="48" fill="#dbb08c"/>
+          <path d="M126,180 C124,116 236,112 238,184 C240,228 225,256 210,264 L150,264 C135,256 126,225 126,180 Z" fill="#221c18"/>
+          <ellipse cx="180" cy="182" rx="38" ry="46" fill="url(#u2Sk)"/>
+          <path d="M142,168 C146,134 208,132 218,168 C206,150 166,148 142,168 Z" fill="#221c18"/>
+          <ellipse cx="165" cy="178" rx="3.8" ry="2.8" fill="#221c18"/><circle cx="163.8" cy="177" r="1.1" fill="#fff"/>
+          <ellipse cx="195" cy="178" rx="3.8" ry="2.8" fill="#221c18"/><circle cx="193.8" cy="177" r="1.1" fill="#fff"/>
+          <path d="M170,204 Q180,212 190,204" stroke="#99584d" stroke-width="2.2" fill="none" stroke-linecap="round"/>
+        </svg>`;
+      }
+      if (u === 3) {
+        return `<svg viewBox="0 0 360 480" class="w-full h-full block">
+          <defs>
+            <linearGradient id="u3Bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#22313f"/><stop offset="100%" stop-color="#14191e"/></linearGradient>
+          </defs>
+          <rect width="360" height="480" fill="url(#u3Bg)"/>
+          <circle cx="80" cy="110" r="65" fill="#60a5fa" opacity="0.08"/>
+          <circle cx="290" cy="340" r="85" fill="#fbbf24" opacity="0.07"/>
+          <path d="M88,480 L106,315 C116,272 146,256 180,256 C214,256 244,272 254,315 L272,480 Z" fill="#2e3b47"/>
+          <rect x="162" y="208" width="36" height="50" fill="#dfb38e"/>
+          <path d="M122,166 C120,102 240,98 242,172 C244,218 228,248 212,256 L148,256 C132,248 122,215 122,166 Z" fill="#1e1916"/>
+          <ellipse cx="180" cy="168" rx="40" ry="48" fill="#f1cfb2"/>
+          <path d="M140,152 C145,118 212,116 222,152 C210,134 166,132 140,152 Z" fill="#1e1916"/>
+          <ellipse data-eye cx="164" cy="164" rx="4" ry="3" fill="#1e1916"/><circle cx="162.8" cy="163" r="1.2" fill="#fff"/>
+          <ellipse cx="196" cy="164" rx="4" ry="3" fill="#1e1916"/><circle cx="194.8" cy="163" r="1.2" fill="#fff"/>
+          <path d="M168,192 Q180,202 192,192" stroke="#9e5a4d" stroke-width="2.4" fill="none" stroke-linecap="round"/>
+        </svg>`;
+      }
+      if (u === 4) {
+        return `<svg viewBox="0 0 360 480" class="w-full h-full block">
+          <rect width="360" height="480" fill="#25282e"/>
+          <rect width="360" height="335" fill="#323842"/>
+          <rect y="335" width="360" height="145" fill="#1b1c1f"/>
+          <line x1="0" y1="335" x2="360" y2="335" stroke="#4b5563" stroke-width="1"/>
+          <rect x="28" y="210" width="54" height="125" fill="#242933"/>
+          <rect x="282" y="228" width="52" height="107" fill="#242933"/>
+          <circle cx="180" cy="138" r="19" fill="#edc6a5"/>
+          <path d="M159,136 C159,114 201,114 201,136 Z" fill="#201a17"/>
+          <rect x="156" y="162" width="48" height="86" rx="14" fill="#e8e8ea"/>
+          <rect x="160" y="246" width="16" height="184" rx="6" fill="#2c313a"/>
+          <rect x="184" y="246" width="16" height="184" rx="6" fill="#2c313a"/>
+          <rect data-foot x="155" y="426" width="22" height="13" rx="4" fill="#111"/>
+          <rect x="183" y="426" width="22" height="13" rx="4" fill="#111"/>
+        </svg>`;
+      }
+      return `<svg viewBox="0 0 360 480" class="w-full h-full block">
+        <defs>
+          <linearGradient id="u5Bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#2c3545"/><stop offset="100%" stop-color="#1a1e26"/></linearGradient>
+        </defs>
+        <rect width="360" height="480" fill="url(#u5Bg)"/>
+        <rect x="260" y="40" width="70" height="140" rx="6" fill="#3a465c" opacity="0.5"/>
+        <circle cx="70" cy="160" r="55" fill="#93c5fd" opacity="0.1"/>
+        <path d="M96,480 L114,316 C124,274 152,260 180,260 C208,260 236,274 246,316 L264,480 Z" fill="#3f4756"/>
+        <rect x="162" y="216" width="36" height="48" fill="#dfb796"/>
+        <path d="M126,178 C124,116 236,112 238,182 C240,226 225,254 210,262 L150,262 C135,254 126,223 126,178 Z" fill="#231c18"/>
+        <ellipse cx="180" cy="180" rx="38" ry="46" fill="#f0cdb0"/>
+        <path d="M142,166 C146,132 208,130 218,166 C206,148 166,146 142,166 Z" fill="#231c18"/>
+        <ellipse cx="165" cy="176" rx="3.8" ry="2.8" fill="#231c18"/><circle cx="163.8" cy="175" r="1.1" fill="#fff"/>
+        <ellipse cx="195" cy="176" rx="3.8" ry="2.8" fill="#231c18"/><circle cx="193.8" cy="175" r="1.1" fill="#fff"/>
+        <path d="M170,202 Q180,210 190,202" stroke="#a35e53" stroke-width="2.2" fill="none" stroke-linecap="round"/>
+      </svg>`;
+    }
+
+    // ==================== 媒體圖層顯示控制（防重疊） ====================
+    function syncMediaLayerVisibility() {
+      const svgEl = document.getElementById('demo-svg-container');
+      const photoEl = document.getElementById('user-photo');
+      const videoEl = document.getElementById('webcam-video');
+      if (state.camActive) {
+        videoEl.classList.remove('hidden');
+        photoEl.classList.add('hidden');
+        svgEl.classList.add('hidden');
+      } else if (state.hasRealPhoto) {
+        videoEl.classList.add('hidden');
+        photoEl.classList.remove('hidden');
+        svgEl.classList.add('hidden');
+      } else {
+        videoEl.classList.add('hidden');
+        photoEl.classList.add('hidden');
+        svgEl.classList.remove('hidden');
+      }
+    }
+
+    // ==================== 單元切換 & 4 步閉環 ====================
+    function selectUnit(u) {
+      state.unit = u;
+      const d = units[u].defaults;
+      state.ev = d.ev;
+      state.contrast = d.contrast;
+      state.temp = d.temp;
+      state.sat = d.sat;
+      state.blur = d.blur;
+      state.zoom = d.zoom;
+      state.panX = d.x;
+      state.panY = d.y;
+      state.hasFocused = false;
+      state.showingOriginal = false;
+
+      document.getElementById('focus-reticle').classList.add('hidden');
+      document.getElementById('adjust-drawer').classList.add('hidden');
+      setModalVisible('result-modal', false);
+      setModalVisible('review-overlay', false);
+
+      setCameraMode(d.mode);
+      syncSlidersUI();
+      renderUnitHeader();
+      if (!state.hasRealPhoto && !state.camActive) {
+        document.getElementById('demo-svg-container').innerHTML = getUnitSVG(u);
+      }
+      syncMediaLayerVisibility();
+      applyVisuals();
+      openWarmupOverlay();
+    }
+
+    function renderUnitHeader() {
+      document.getElementById('unit-mantra').textContent = units[state.unit].mantra;
+      document.getElementById('progress-badge').textContent = `${state.completed.size}/5`;
+      for (let i = 1; i <= 5; i++) {
+        const tab = document.getElementById(`tab-u${i}`);
+        const done = state.completed.has(i);
+        tab.textContent = units[i].short + (done ? ' ✓' : '');
+        if (i === state.unit) tab.parentElement.scrollLeft = tab.offsetLeft - tab.parentElement.offsetLeft - 80;
+        if (i === state.unit) {
+          tab.className = 'shrink-0 min-h-[34px] px-3 rounded-full text-[11px] font-bold bg-appleyellow text-black transition';
+        } else if (done) {
+          tab.className = 'shrink-0 min-h-[34px] px-3 rounded-full text-[11px] font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 transition';
+        } else {
+          tab.className = 'shrink-0 min-h-[34px] px-3 rounded-full text-[11px] font-medium text-white/80 hover:text-white transition';
+        }
+      }
+    }
+
+    function openWarmupOverlay() {
+      setModalVisible('guide-overlay', false);
+      setModalVisible('result-modal', false);
+      setModalVisible('warmup-overlay', true);
+
+      state.selectedOption = null;
+      state.warmupPassed = false;
+      const q = units[state.unit].quiz;
+      document.getElementById('wu-tag').textContent = `Step 1 · 單元 ${state.unit} 暖身題`;
+      document.getElementById('wu-question').textContent = q.q;
+      document.getElementById('wu-feedback').classList.add('hidden');
+      updateConfirmBtn();
+
+      const opts = document.getElementById('wu-options');
+      opts.innerHTML = '';
+      q.options.forEach((opt, idx) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'w-full min-h-[48px] text-left px-4 py-3 rounded-2xl bg-black/50 border border-white/15 hover:border-appleyellow/70 text-[13px] text-white/95 transition leading-snug';
+        b.textContent = opt;
+        b.onclick = () => {
+          state.selectedOption = idx;
+          state.warmupPassed = false;
+          opts.querySelectorAll('button').forEach((el, i) => {
+            el.className = i === idx
+              ? 'w-full min-h-[48px] text-left px-4 py-3 rounded-2xl bg-appleyellow/15 border-2 border-appleyellow text-[13px] text-white font-semibold transition leading-snug'
+              : 'w-full min-h-[48px] text-left px-4 py-3 rounded-2xl bg-black/50 border border-white/15 text-[13px] text-white/85 transition leading-snug';
+          });
+          document.getElementById('wu-feedback').classList.add('hidden');
+          updateConfirmBtn();
+        };
+        opts.appendChild(b);
+      });
+    }
+
+    function updateConfirmBtn() {
+      const btn = document.getElementById('btn-wu-confirm');
+      if (state.selectedOption === null) {
+        btn.disabled = true;
+        btn.className = 'w-full min-h-[48px] rounded-2xl bg-white/10 text-white/40 font-bold text-sm transition cursor-not-allowed';
+        btn.textContent = '請先選擇一個答案';
+      } else if (state.warmupPassed) {
+        btn.disabled = false;
+        btn.className = 'w-full min-h-[48px] rounded-2xl bg-appleyellow hover:brightness-105 text-black font-bold text-sm transition';
+        btn.textContent = '查看任務指引 →';
+      } else {
+        btn.disabled = false;
+        btn.className = 'w-full min-h-[48px] rounded-2xl bg-appleyellow hover:brightness-105 text-black font-bold text-sm transition';
+        btn.textContent = '確定答案';
+      }
+    }
+
+    function confirmWarmup() {
+      if (state.selectedOption === null) return;
+      if (state.warmupPassed) {
+        openGuideOverlay();
+        return;
+      }
+      const q = units[state.unit].quiz;
+      const fb = document.getElementById('wu-feedback');
+      if (state.selectedOption === q.answer) {
+        state.warmupPassed = true;
+        fb.className = 'mt-3.5 p-3 rounded-xl text-xs leading-relaxed bg-emerald-500/15 border border-emerald-500/40 text-emerald-200';
+        fb.textContent = `✓ 答對了！口訣：${q.mantra}`;
+        fb.classList.remove('hidden');
+        updateConfirmBtn();
+      } else {
+        fb.className = 'mt-3.5 p-3 rounded-xl text-xs leading-relaxed bg-rose-500/15 border border-rose-500/35 text-rose-200';
+        fb.textContent = `✗ ${q.why[state.selectedOption]} 換一個選項再試試，或按「略過題目」看任務指引。`;
+        fb.classList.remove('hidden');
+      }
+    }
+
+    function skipToGuide() { openGuideOverlay(); }
+
+    function openGuideOverlay() {
+      setModalVisible('warmup-overlay', false);
+      setModalVisible('result-modal', false);
+      const g = units[state.unit].guide;
+      document.getElementById('guide-unit-label').textContent = `UNIT ${state.unit} / 5`;
+      document.getElementById('guide-title').textContent = g.title;
+      document.getElementById('guide-tip').textContent = g.tip;
+      document.getElementById('guide-steps').innerHTML = g.steps.map((s, i) => `
+        <div class="flex items-start gap-2.5 p-3 rounded-2xl bg-black/45 border border-white/10 text-xs sm:text-[13px] text-white/95 leading-relaxed">
+          <span class="w-6 h-6 rounded-full bg-appleyellow text-black font-bold text-xs flex items-center justify-center shrink-0 mt-0.5">${i + 1}</span>
+          <span>${s}</span>
+        </div>
+      `).join('');
+      setModalVisible('guide-overlay', true);
+    }
+
+    function startPractice() {
+      setModalVisible('warmup-overlay', false);
+      setModalVisible('guide-overlay', false);
+    }
+
+    // ==================== WebRTC 即時鏡頭開關（智慧錯誤診斷） ====================
+    async function toggleCamera() {
+      const video = document.getElementById('webcam-video');
+      const dot = document.getElementById('cam-dot');
+      const label = document.getElementById('cam-label');
+
+      if (state.camActive) {
+        stopCamera();
+        return;
+      }
+      if (!window.isSecureContext) {
+        toastMsg('非 HTTPS 安全環境，請上傳 GitHub Pages 取得 https:// 網址或使用「換照」');
+        return;
+      }
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        toastMsg('目前瀏覽器不支援即時鏡頭，請使用底部「換照」上傳照片');
+        return;
+      }
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: 'environment' }, audio: false
+        });
+        state.camStream = stream;
+        state.camActive = true;
+        video.srcObject = stream;
+        syncMediaLayerVisibility();
+        dot.className = 'w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse';
+        label.textContent = '關鏡頭';
+        toastMsg('即時鏡頭已開啟');
+      } catch (err) {
+        if (err && (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError')) {
+          toastMsg('尚未授權相機權限：請於 Safari 網站設定開啟「相機」');
+        } else if (err && err.name === 'NotFoundError') {
+          toastMsg('找不到可用鏡頭，已維持底稿／換照模式');
+        } else {
+          toastMsg('無法開啟鏡頭，請確認網址為 https:// 或改用底部「換照」');
+        }
+      }
+    }
+
+    function stopCamera() {
+      if (state.camStream) {
+        state.camStream.getTracks().forEach(t => t.stop());
+        state.camStream = null;
+      }
+      state.camActive = false;
+      syncMediaLayerVisibility();
+      document.getElementById('cam-dot').className = 'w-1.5 h-1.5 rounded-full bg-white/40';
+      document.getElementById('cam-label').textContent = '鏡頭';
+    }
+
+    // ==================== 視覺與微調滑桿 ====================
+    function syncSlidersUI() {
+      const evStr = `${state.ev >= 0 ? '+' : ''}${state.ev.toFixed(1)}`;
+      document.getElementById('sl-ev').value = state.ev;
+      document.getElementById('lbl-ev').textContent = evStr;
+      document.getElementById('top-ev-value').textContent = evStr;
+      document.getElementById('reticle-ev-text').textContent = `${evStr} EV`;
+
+      document.getElementById('sl-contrast').value = state.contrast;
+      document.getElementById('lbl-contrast').textContent = `${state.contrast}%`;
+      document.getElementById('sl-temp').value = state.temp;
+      document.getElementById('lbl-temp').textContent = state.temp > 0 ? `+${state.temp}` : `${state.temp}`;
+      document.getElementById('sl-sat').value = state.sat;
+      document.getElementById('lbl-sat').textContent = `${state.sat}%`;
+      document.getElementById('sl-blur').value = state.blur;
+      document.getElementById('lbl-blur').textContent = `${state.blur}px`;
+
+      document.getElementById('sl-zoom').value = state.zoom;
+      document.getElementById('lbl-zoom').textContent = `${state.zoom.toFixed(1)}x`;
+      document.getElementById('zoom-badge').textContent = `${state.zoom.toFixed(1)}×`;
+
+      document.querySelectorAll('.lens-btn').forEach(b => {
+        b.classList.toggle('active', Math.abs(state.zoom - Number(b.dataset.lens)) < 0.01);
+      });
+
+      const pct = ((2 - state.ev) / 4) * 86 + 7;
+      document.getElementById('ev-knob').style.top = `${pct}%`;
+    }
+
+    function applyVisuals() {
+      const stage = document.getElementById('photo-stage');
+      const tempOverlay = document.getElementById('temp-overlay');
+      const blurLayer = document.getElementById('portrait-blur-layer');
+      const origBadge = document.getElementById('original-badge');
+
+      if (state.showingOriginal) {
+        stage.style.filter = 'brightness(1) contrast(100%) saturate(100%)';
+        stage.style.transform = 'translate(0px, 0px) scale(1)';
+        tempOverlay.style.background = 'rgba(0,0,0,0)';
+        blurLayer.classList.add('hidden');
+        origBadge.classList.remove('hidden');
+        return;
+      }
+
+      origBadge.classList.add('hidden');
+      const brightness = Math.max(0.32, Math.min(1.68, 1 + state.ev * 0.34));
+      stage.style.filter = `brightness(${brightness.toFixed(2)}) contrast(${state.contrast}%) saturate(${state.sat}%)`;
+
+      const visualScale = Math.max(0.5, Math.min(3.0, state.zoom));
+      stage.style.transform = `translate(${state.panX}px, ${state.panY}px) scale(${visualScale})`;
+
+      if (state.temp > 0) {
+        tempOverlay.style.background = `rgba(255, 185, 70, ${(state.temp / 50) * 0.42})`;
+      } else if (state.temp < 0) {
+        tempOverlay.style.background = `rgba(70, 150, 255, ${(Math.abs(state.temp) / 50) * 0.42})`;
+      } else {
+        tempOverlay.style.background = 'rgba(0,0,0,0)';
+      }
+
+      const activeBlur = state.blur > 0 ? state.blur : (state.mode === 'portrait' ? 8 : 0);
+      if (activeBlur > 0) {
+        blurLayer.style.backdropFilter = `blur(${activeBlur}px)`;
+        blurLayer.style.webkitBackdropFilter = `blur(${activeBlur}px)`;
+        blurLayer.classList.remove('hidden');
+      } else {
+        blurLayer.classList.add('hidden');
+      }
+    }
+
+    function showOriginal(show) { state.showingOriginal = show; applyVisuals(); }
+    function toggleOriginalClick() {
+      if (!state.showingOriginal) {
+        state.showingOriginal = true;
+        applyVisuals();
+        clearTimeout(window._origTimer);
+        window._origTimer = setTimeout(() => { state.showingOriginal = false; applyVisuals(); }, 900);
+      }
+    }
+
+    // ==================== 網格 / 水平 / 抽屜 / 模式 ====================
+    function cycleGridMode() {
+      state.gridIndex = (state.gridIndex + 1) % gridModes.length;
+      const mode = gridModes[state.gridIndex];
+      document.getElementById('grid-label').textContent = mode.label;
+      document.getElementById('grid-thirds').classList.toggle('hidden', mode.id !== 'thirds');
+      document.getElementById('grid-golden').classList.toggle('hidden', mode.id !== 'golden');
+      document.getElementById('grid-safety').classList.toggle('hidden', mode.id !== 'safety');
+
+      document.getElementById('btn-grid-menu').className = mode.id !== 'off'
+        ? 'min-h-[36px] px-2.5 rounded-full border border-appleyellow bg-appleyellow/15 text-[11px] font-bold text-appleyellow flex items-center gap-1 transition'
+        : 'min-h-[36px] px-2.5 rounded-full border border-white/20 bg-surface text-[11px] font-medium text-white/90 flex items-center gap-1 hover:border-appleyellow transition';
+    }
+
+    function toggleLevel() {
+      state.level = !state.level;
+      document.getElementById('level-overlay').classList.toggle('hidden', !state.level);
+      document.getElementById('btn-level').className = state.level
+        ? 'min-h-[36px] px-2.5 rounded-full border border-appleyellow bg-appleyellow/15 text-[11px] font-bold text-appleyellow transition'
+        : 'min-h-[36px] px-2.5 rounded-full border border-white/20 bg-surface text-[11px] font-medium text-white/90 hover:border-appleyellow transition';
+    }
+
+    function toggleDrawer() {
+      const dr = document.getElementById('adjust-drawer');
+      const hidden = dr.classList.toggle('hidden');
+      document.getElementById('btn-drawer').classList.toggle('border-appleyellow', !hidden);
+    }
+
+    function onSliderEv(v) { state.ev = parseFloat(v); syncSlidersUI(); applyVisuals(); }
+    function onSliderFilter(k, v) { state[k] = parseInt(v, 10); syncSlidersUI(); applyVisuals(); }
+    function onSliderBlur(v) { state.blur = parseInt(v, 10); syncSlidersUI(); applyVisuals(); }
+    function onSliderZoom(v) {
+      state.zoom = Math.max(0.5, Math.min(3.0, parseFloat(v)));
+      syncSlidersUI();
+      applyVisuals();
+    }
+
+    function resetAdjustments() {
+      const d = units[state.unit].defaults;
+      state.ev = d.ev; state.contrast = d.contrast; state.temp = d.temp;
+      state.sat = d.sat; state.blur = d.blur; state.zoom = d.zoom;
+      state.panX = d.x; state.panY = d.y;
+      syncSlidersUI();
+      applyVisuals();
+      toastMsg('已重置本單元參數');
+    }
+
+    function setCameraMode(mode) {
+      state.mode = mode;
+      const isP = mode === 'portrait';
+      document.getElementById('mode-photo').className = isP ? 'min-h-[32px] px-3 text-white/70 hover:text-white transition' : 'min-h-[32px] px-3 text-appleyellow transition';
+      document.getElementById('mode-portrait').className = isP ? 'min-h-[32px] px-3 text-appleyellow transition' : 'min-h-[32px] px-3 text-white/70 hover:text-white transition';
+      document.getElementById('portrait-badge').classList.toggle('hidden', !isP);
+      if (isP && state.blur === 0) state.blur = 8;
+      if (!isP && state.blur === 8) state.blur = 0;
+      syncSlidersUI();
+      applyVisuals();
+    }
+
+    function togglePersona() {
+      state.persona = state.persona === 'gf' ? 'pro' : 'gf';
+      document.getElementById('persona-emoji').textContent = state.persona === 'gf' ? '👩🏻' : '📸';
+      document.getElementById('persona-label').textContent = state.persona === 'gf' ? '女友' : '教練';
+      toastMsg(state.persona === 'gf' ? '已切換：毒舌女友視角' : '已切換：專業教練視角');
+    }
+
+    function switchPersonaInModal() {
+      togglePersona();
+      if (state.lastScoreCache) renderScoreModal(state.lastScoreCache);
+    }
+
+    // ==================== 取景窗點擊對焦 ＋ 拖曳移動分離 ====================
+    const viewfinder = document.getElementById('viewfinder');
+    const reticle = document.getElementById('focus-reticle');
+    const focusBox = document.getElementById('focus-box');
+    const evTrack = document.getElementById('ev-track');
+    const evKnob = document.getElementById('ev-knob');
+
+    let draggingEv = false, draggingPan = false;
+    let startX = 0, startY = 0, origPanX = 0, origPanY = 0, movedDist = 0, dragStartEv = 0;
+
+    viewfinder.addEventListener('pointerdown', (e) => {
+      if (e.target.closest('button') || e.target.closest('#ev-knob') || e.target.closest('#ev-track')) return;
+      draggingPan = true;
+      startX = e.clientX; startY = e.clientY;
+      origPanX = state.panX; origPanY = state.panY;
+      movedDist = 0;
+      viewfinder.setPointerCapture(e.pointerId);
+    });
+
+    viewfinder.addEventListener('pointermove', (e) => {
+      if (draggingEv || !draggingPan) return;
+      const dx = e.clientX - startX;
+      const dy = e.clientY - startY;
+      movedDist = Math.hypot(dx, dy);
+      if (movedDist > 8) {
+        state.panX = Math.max(-110, Math.min(110, Math.round(origPanX + dx)));
+        state.panY = Math.max(-110, Math.min(110, Math.round(origPanY + dy)));
+        applyVisuals();
+      }
+    });
+
+    viewfinder.addEventListener('pointerup', (e) => {
+      if (draggingPan && movedDist <= 8) {
+        const rect = viewfinder.getBoundingClientRect();
+        const xPct = Math.max(14, Math.min(68, ((e.clientX - rect.left) / rect.width) * 100));
+        const yPct = Math.max(16, Math.min(82, ((e.clientY - rect.top) / rect.height) * 100));
+        state.hasFocused = true;
+        reticle.style.left = `${xPct}%`;
+        reticle.style.top = `${yPct}%`;
+        reticle.classList.remove('hidden');
+        focusBox.classList.remove('focus-pop');
+        void focusBox.offsetWidth;
+        focusBox.classList.add('focus-pop');
+      }
+      draggingPan = false;
+    });
+
+    function startEvDrag(e) {
+      e.stopPropagation();
+      draggingEv = true;
+      startY = e.clientY;
+      dragStartEv = state.ev;
+      evKnob.setPointerCapture(e.pointerId);
+    }
+    evKnob.addEventListener('pointerdown', startEvDrag);
+    evTrack.addEventListener('pointerdown', startEvDrag);
+
+    window.addEventListener('pointermove', (e) => {
+      if (!draggingEv) return;
+      const deltaY = startY - e.clientY;
+      state.ev = Math.round(Math.max(-2.0, Math.min(2.0, dragStartEv + deltaY * 0.025)) * 10) / 10;
+      syncSlidersUI();
+      applyVisuals();
+    });
+    window.addEventListener('pointerup', () => { draggingEv = false; draggingPan = false; });
+
+    // ==================== 本機換照 ====================
+    function triggerUpload() { document.getElementById('photo-input').click(); }
+    function handlePhotoUpload(e) {
+      const file = e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = (ev) => {
+        if (state.camActive) stopCamera();
+        const url = ev.target.result;
+        document.getElementById('user-photo').src = url;
+        const th = document.getElementById('album-thumb');
+        th.src = url; th.classList.remove('hidden');
+        document.getElementById('album-icon').classList.add('hidden');
+        state.hasRealPhoto = true;
+        syncMediaLayerVisibility();
+        toastMsg('已換成你的真實照片（純本機預覽）');
+      };
+      reader.readAsDataURL(file);
+    }
+
+    // ==================== Step 4：快門評分（含倍鏡連動） ====================
+    function playShutterSound() {
+      try {
+        const ctx = new (window.AudioContext || window.webkitAudioContext)();
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(160, ctx.currentTime);
+        osc.frequency.exponentialRampToValueAtTime(45, ctx.currentTime + 0.06);
+        gain.gain.setValueAtTime(0.15, ctx.currentTime);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.07);
+        osc.connect(gain); gain.connect(ctx.destination);
+        osc.start(); osc.stop(ctx.currentTime + 0.07);
+      } catch (e) {}
+    }
+
+    function takeShot() {
+      playShutterSound();
+      const flash = document.getElementById('shutter-flash-layer');
+      flash.classList.remove('hidden', 'shutter-flash');
+      void flash.offsetWidth;
+      flash.classList.add('shutter-flash');
+      if (state.camActive) document.getElementById('webcam-video').pause();
+      document.getElementById('adjust-drawer').classList.add('hidden');
+      setModalVisible('review-overlay', true);
+    }
+
+    function resumeCamera() {
+      if (state.camActive) document.getElementById('webcam-video').play().catch(() => {});
+    }
+
+    function retakeShot() { setModalVisible('review-overlay', false); resumeCamera(); }
+    function scoreShot() { setModalVisible('review-overlay', false); calculateAndShowScore(); }
+
+    function screenY(selector, edge) {
+      if (state.hasRealPhoto || state.camActive) return null;
+      const el = document.querySelector(`#demo-svg-container ${selector}`);
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      const v = viewfinder.getBoundingClientRect();
+      const y = edge === 'bottom' ? r.bottom : r.top + r.height / 2;
+      return (y - v.top) / v.height;
+    }
+
+    function calculateAndShowScore() {
+      const u = state.unit;
+      let total = 60, passed = false, qGf = '', qPro = '', bullets = [];
+      const hasAnyGrid = state.gridIndex > 0;
+
+      if (u === 1) {
+        const okFocus = state.hasFocused;
+        const okEv = state.ev >= 0.2 && state.ev <= 1.3;
+        const okContrast = state.contrast >= 95 && state.contrast <= 125;
+        total = (okFocus ? 35 : 15) + (okEv ? 45 : 18) + (okContrast ? 20 : 12);
+        passed = okFocus && okEv;
+        bullets = [
+          { ok: okFocus, text: okFocus ? '已點擊臉部對焦鎖定測光' : '尚未點擊臉部對焦（輕點螢幕出現黃框）' },
+          { ok: okEv, text: okEv ? `曝光 EV ${state.ev >= 0 ? '+' : ''}${state.ev.toFixed(1)} 亮度剛好` : '曝光偏暗或過曝，建議拖曳小太陽至 +0.2 ~ +1.3' },
+          { ok: okContrast, text: okContrast ? '對比層次自然乾淨' : '微調對比度可讓膚色更柔和' }
+        ];
+        qGf = passed ? '「喔～臉終於有光了，不會像剪影，准你發限動！」' : '「你沒點我的臉拉小太陽喔？整張暗成這樣啦！」';
+        qPro = passed ? '對焦與 EV 補償搭配得宜，逆光下保有清晰膚色。' : '逆光臉部偏暗，建議先點臉對焦再拉高 EV。';
+      } else if (u === 2) {
+        const activeBlur = state.blur > 0 || state.mode === 'portrait';
+        const okBlurStrength = (state.blur >= 4 && state.blur <= 14) || state.mode === 'portrait';
+        const okLens = state.zoom >= 1.0 && state.zoom <= 2.2;
+        total = (activeBlur ? 35 : 12) + (okBlurStrength ? 35 : 15) + (okLens ? 30 : 12);
+        passed = activeBlur && okBlurStrength && okLens;
+        bullets = [
+          { ok: activeBlur, text: activeBlur ? '已啟用 Radial Mask 人像背景柔化' : '建議切到「人像」模式或拉動「💧 柔化」滑桿' },
+          { ok: okBlurStrength, text: okBlurStrength ? '中央臉部清晰、周圍柔化自然' : '背景柔化程度建議維持在 4px ~ 14px' },
+          { ok: okLens, text: okLens ? `倍鏡 ${state.zoom.toFixed(1)}×（1×–2×）突顯主體恰當` : `目前 ${state.zoom.toFixed(1)}×，建議切到 1×–2× 減少雜物並突顯主體` }
+        ];
+        qGf = passed ? '「背景柔柔的、倍鏡距離剛剛好，這張很有質感！」' : '「背景雜物還是太明顯啦，開人像配 1×–2× 試試！」';
+        qPro = passed ? '景深柔化與焦段倍率配合良好，成功壓縮雜亂背景。' : '建議開啟人像模式並使用 1×–2× 倍鏡突顯主體。';
+      } else if (u === 3) {
+        let eyeY = screenY('[data-eye]');
+        if (eyeY === null && state.hasFocused) eyeY = parseFloat(reticle.style.top) / 100;
+        const okAlign = eyeY !== null && eyeY >= 0.27 && eyeY <= 0.40;
+        total = (hasAnyGrid ? 40 : 15) + (okAlign ? 40 : 18) + (state.hasFocused ? 20 : 12);
+        passed = hasAnyGrid && okAlign;
+        bullets = [
+          { ok: hasAnyGrid, text: hasAnyGrid ? `已開啟「${gridModes[state.gridIndex].label}」輔助線` : '建議開啟三分法或黃金比例輔助線' },
+          { ok: okAlign, text: okAlign ? '雙眼已落在上方三分線附近' : '把雙眼拖到上方三分線（真實照片請點眼睛對焦）' },
+          { ok: state.hasFocused, text: state.hasFocused ? '已完成眼部對焦' : '建議拍前再點雙眼確認對焦' }
+        ];
+        qGf = passed ? '「眼睛剛好對在交叉點，構圖很順眼喔！」' : '「我人都快偏到角落了，快開網格拖回來！」';
+        qPro = passed ? '網格對齊與視覺重心掌握良好。' : '建議開啟三分法／黃金比例並微調人物位置。';
+      } else if (u === 4) {
+        const okGrid = state.gridIndex === 3;
+        const okLens = state.zoom >= 0.95;
+        const footY = screenY('[data-foot]', 'bottom');
+        const okPos = footY === null ? (state.panY >= -18 && state.panY <= 36) : (footY >= 0.89 && footY <= 0.955);
+        total = (state.level ? 25 : 10) + (okGrid ? 25 : 10) + (okLens ? 25 : 10) + (okPos ? 25 : 12);
+        passed = state.level && okGrid && okLens && okPos;
+        bullets = [
+          { ok: state.level, text: state.level ? '已開啟水平儀避免歪斜' : '建議開啟「水平」確保建築垂直' },
+          { ok: okGrid, text: okGrid ? '已開啟關節安全線確認邊界' : '建議切到「安全線」輔助避免切腳踝' },
+          { ok: okLens, text: okLens ? `倍鏡 ${state.zoom.toFixed(1)}× 避免廣角變形` : `目前 ${state.zoom.toFixed(1)}× 偏超廣角，建議切回 1× 以上避免人物邊緣拉寬變形` },
+          { ok: okPos, text: okPos ? '腳底已貼近下緣安全線' : '可略為往下拖曳，腳底留 5–10%' }
+        ];
+        qGf = passed ? '「水平超正、倍鏡沒變形，腿也有拉長！」' : '「檢查一下水平、安全線跟倍鏡啦，別用 0.5× 近拍囉！」';
+        qPro = passed ? '水平、安全邊界與焦段控制恰當，比例自然修長。' : '建議開啟水平與安全線，並使用 1× 以上焦段避免廣角變形。';
+      } else {
+        const okWarm = state.temp >= 10;
+        const okContrast = state.contrast >= 95 && state.contrast <= 125;
+        const okSat = state.sat >= 90 && state.sat <= 125;
+        total = (okWarm ? 45 : 18) + (okContrast ? 30 : 15) + (okSat ? 25 : 15);
+        passed = okWarm && okContrast && okSat;
+        bullets = [
+          { ok: okWarm, text: okWarm ? `暖色溫 (${state.temp > 0 ? '+' : ''}${state.temp}) 顯氣色` : '畫面仍偏冷，點「🎛 微調」調暖色溫' },
+          { ok: okContrast, text: okContrast ? `對比 (${state.contrast}%) 層次自然` : '對比度建議維持 95%–125%' },
+          { ok: okSat, text: okSat ? `飽和 (${state.sat}%) 膚色健康` : '飽和度建議維持 90%–125%' }
+        ];
+        qGf = passed ? '「暖暖的色調超顯氣色！這課沒白上～」' : '「氣色冷冷的，點微調把色溫往暖黃拉一點！」';
+        qPro = passed ? '色溫與對比平衡自然，膚色表現佳。' : '建議適度提高暖色溫並維持自然飽和度。';
+      }
+
+      total = passed ? Math.max(total, 75) : Math.min(total, 69);
+      if (passed) state.completed.add(u);
+      renderUnitHeader();
+      state.lastScoreCache = { total, passed, qGf, qPro, bullets };
+      renderScoreModal(state.lastScoreCache);
+      setModalVisible('result-modal', true);
+    }
+
+    function renderScoreModal(data) {
+      document.getElementById('res-title').textContent = units[state.unit].title;
+      document.getElementById('res-score').textContent = data.total;
+      document.getElementById('res-badge').textContent = data.passed ? '拍攝達標' : '可再微調';
+      document.getElementById('res-badge').className = data.passed
+        ? 'inline-block px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-appleyellow text-black mb-1'
+        : 'inline-block px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-rose-500 text-white mb-1';
+      document.getElementById('res-persona-tag').textContent = state.persona === 'gf' ? '毒舌女友視角' : '專業教練視角';
+      document.getElementById('res-quote').textContent = state.persona === 'gf' ? data.qGf : data.qPro;
+      document.getElementById('res-bullets').innerHTML = data.bullets.map(b => `
+        <li class="flex items-start gap-2 p-2.5 rounded-xl ${b.ok ? 'bg-emerald-500/10 border border-emerald-500/30 text-emerald-200' : 'bg-white/5 border border-white/10 text-white/75'}">
+          <span class="font-bold shrink-0">${b.ok ? '✓' : '•'}</span>
+          <span>${b.text}</span>
+        </li>
+      `).join('');
+
+      document.getElementById('all-done-banner').classList.toggle('hidden', state.completed.size < 5);
+      document.getElementById('btn-next-unit').textContent = state.unit < 5 ? '下一單元 →' : '完成（回單元 1）';
+    }
+
+    function openFinalCheck() {
+      setModalVisible('warmup-overlay', false);
+      setModalVisible('guide-overlay', false);
+      setModalVisible('result-modal', false);
+      updateFinalCheck();
+      setModalVisible('final-modal', true);
+    }
+
+    function updateFinalCheck() {
+      const n = document.querySelectorAll('.final-item:checked').length;
+      const el = document.getElementById('final-result');
+      el.textContent = n >= 4 ? `🎉 ${n}/5 通關！` : `${n}/5，還差 ${4 - n} 項通關`;
+      el.className = 'p-3 rounded-xl text-xs font-bold text-center ' + (n >= 4 ? 'bg-emerald-500/20 text-emerald-200' : 'bg-white/5 text-white/80');
+    }
+
+    function copyAIPrompt() {
+      const text = `請扮演「${state.persona === 'gf' ? '幽默但不冒犯的毒舌女友' : '專業人像攝影教練'}」，幫我評分這張人像照（單元主題：${units[state.unit].title}）。請只依五項檢查清單逐項判定「通過／未通過」並說明看到的依據：光線均勻、主體突出、構圖比例合理、水平穩定、色調自然（符合 4 項以上算通關）。看不出來的項目請直接說無法判斷。接著簡短回覆：1. 通過項數與一句短評；2. 光線／構圖／比例目前做得最好的 1 點；3. 下次重拍最該優先調整的 1 個具體動作。`;
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text)
+          .then(() => toastMsg('已複製 AI 評分提示詞，可貼給 Gemini / ChatGPT！'))
+          .catch(() => legacyCopy(text));
+        return;
+      }
+      legacyCopy(text);
+    }
+
+    function legacyCopy(text) {
+      const ta = document.createElement('textarea');
+      ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      try {
+        if (!document.execCommand('copy')) throw new Error();
+        toastMsg('已複製 AI 評分提示詞，可貼給 Gemini / ChatGPT！');
+      } catch (e) {
+        toastMsg('複製失敗，請手動選取複製');
+      }
+      document.body.removeChild(ta);
+    }
+
+    function closeResultModal() { setModalVisible('result-modal', false); resumeCamera(); }
+    function goNextUnit() { closeResultModal(); selectUnit(state.unit < 5 ? state.unit + 1 : 1); }
+
+    function toastMsg(msg) {
+      const t = document.getElementById('toast');
+      t.textContent = msg;
+      setModalVisible('toast', true);
+      clearTimeout(window._t);
+      window._t = setTimeout(() => setModalVisible('toast', false), 3200);
+    }
+
+    // 啟動：預設進入單元 1 並顯示暖身選擇題
+    selectUnit(1);
+  </script>
+</body>
+</html>
