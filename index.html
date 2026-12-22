@@ -2,7 +2,7 @@
 <html lang="zh-Hant">
 <head>
   <!--
-    手機人像實戰室：5 單元互動微課 v11（1×鎖定平移＋自由放大與雙指捏合版）
+    手機人像實戰室：5 單元互動微課 v12（即時鏡頭不中斷評分＋進階網格輔助版）
     功能重點：
     1. 真實倍鏡縮放系統 (0.5× / 1× / 2× / 3× 按鈕列 + 滑桿連動 + 右上角即時倍鏡徽章)
     2. 防止底部倍鏡列被較矮視窗擠掉 (flex-shrink: 0 + 明確 min-height 與安全邊界)
@@ -13,7 +13,7 @@
   -->
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <title>手機人像實戰室：5 單元互動微課 v11</title>
+  <title>手機人像實戰室：5 單元互動微課 v12</title>
   <!-- Tailwind CSS CDN -->
   <script src="https://cdn.tailwindcss.com"></script>
   <script>
@@ -269,6 +269,30 @@
           <div class="absolute bottom-0 left-0 right-0 h-[8%] border-t border-dashed border-emerald-400/80 bg-emerald-400/[0.06] flex items-start justify-center pt-0.5">
             <span class="text-[9px] text-emerald-300 bg-black/75 px-1.5 rounded">腳底貼下緣 5–10%（避切關節）</span>
           </div>
+        </div>
+
+        <!-- 網格層：對角線構圖 -->
+        <div id="grid-diagonal" class="hidden absolute inset-0 pointer-events-none z-10">
+          <svg viewBox="0 0 100 100" preserveAspectRatio="none" class="w-full h-full">
+            <line x1="0" y1="0" x2="100" y2="100" stroke="rgba(255,214,10,0.55)" stroke-width="0.6" stroke-dasharray="2,2"/>
+            <line x1="100" y1="0" x2="0" y2="100" stroke="rgba(255,214,10,0.45)" stroke-width="0.6" stroke-dasharray="2,2"/>
+          </svg>
+          <span class="absolute top-11 right-2 text-[9px] bg-black/70 text-appleyellow px-1.5 py-0.5 rounded">對角線引導</span>
+        </div>
+
+        <!-- 網格層：中心十字＋對稱軸 -->
+        <div id="grid-center" class="hidden absolute inset-0 pointer-events-none z-10">
+          <div class="absolute top-0 bottom-0 left-1/2 border-l border-dashed border-cyan-300/65"></div>
+          <div class="absolute left-0 right-0 top-1/2 border-t border-dashed border-cyan-300/65"></div>
+          <div class="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-12 h-12 rounded-full border border-appleyellow/75"></div>
+          <span class="absolute top-11 right-2 text-[9px] bg-black/70 text-cyan-200 px-1.5 py-0.5 rounded">中心對稱</span>
+        </div>
+
+        <!-- 網格層：人像半身／胸像框線 -->
+        <div id="grid-portrait" class="hidden absolute inset-0 pointer-events-none z-10">
+          <div class="absolute left-1/2 top-[38%] -translate-x-1/2 -translate-y-1/2 w-[36%] h-[34%] rounded-[50%] border border-dashed border-appleyellow/80"></div>
+          <div class="absolute left-1/2 top-[76%] -translate-x-1/2 -translate-y-1/2 w-[62%] h-[34%] rounded-t-[45%] border border-dashed border-white/45"></div>
+          <span class="absolute top-11 right-2 text-[9px] bg-black/70 text-appleyellow px-1.5 py-0.5 rounded">半身框線＋眼位</span>
         </div>
 
         <!-- 水平儀 -->
@@ -724,7 +748,10 @@
       { id: 'off', label: '網格:關' },
       { id: 'thirds', label: '三分法' },
       { id: 'golden', label: '黃金比例' },
-      { id: 'safety', label: '安全線' }
+      { id: 'safety', label: '安全線' },
+      { id: 'diagonal', label: '對角線' },
+      { id: 'center', label: '中心十字' },
+      { id: 'portrait', label: '人像框線' }
     ];
 
     const state = {
@@ -1178,9 +1205,10 @@
       state.gridIndex = (state.gridIndex + 1) % gridModes.length;
       const mode = gridModes[state.gridIndex];
       document.getElementById('grid-label').textContent = mode.label;
-      document.getElementById('grid-thirds').classList.toggle('hidden', mode.id !== 'thirds');
-      document.getElementById('grid-golden').classList.toggle('hidden', mode.id !== 'golden');
-      document.getElementById('grid-safety').classList.toggle('hidden', mode.id !== 'safety');
+      ['thirds', 'golden', 'safety', 'diagonal', 'center', 'portrait'].forEach(id => {
+        const el = document.getElementById(`grid-${id}`);
+        if (el) el.classList.toggle('hidden', mode.id !== id);
+      });
 
       document.getElementById('btn-grid-menu').className = mode.id !== 'off'
         ? 'min-h-[36px] px-2.5 rounded-full border border-appleyellow bg-appleyellow/15 text-[11px] font-bold text-appleyellow flex items-center gap-1 transition'
@@ -1420,8 +1448,12 @@
       flash.classList.remove('hidden', 'shutter-flash');
       void flash.offsetWidth;
       flash.classList.add('shutter-flash');
-      if (state.camActive) document.getElementById('webcam-video').pause();
       document.getElementById('adjust-drawer').classList.add('hidden');
+      if (state.camActive) {
+        calculateAndShowScore();
+        toastMsg('已保留即時鏡頭畫面，可直接調整後再按快門');
+        return;
+      }
       setModalVisible('review-overlay', true);
     }
 
