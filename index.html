@@ -2,7 +2,7 @@
 <html lang="zh-Hant">
 <head>
   <!--
-    手機人像實戰室：5 單元互動微課 v12（即時鏡頭不中斷評分＋進階網格輔助版）
+    手機人像實戰室：5 單元互動微課 v13（評分卡顯示拍攝快照＋即時鏡頭不中斷＋進階網格版）
     功能重點：
     1. 真實倍鏡縮放系統 (0.5× / 1× / 2× / 3× 按鈕列 + 滑桿連動 + 右上角即時倍鏡徽章)
     2. 防止底部倍鏡列被較矮視窗擠掉 (flex-shrink: 0 + 明確 min-height 與安全邊界)
@@ -13,7 +13,7 @@
   -->
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <title>手機人像實戰室：5 單元互動微課 v12</title>
+  <title>手機人像實戰室：5 單元互動微課 v13</title>
   <!-- Tailwind CSS CDN -->
   <script src="https://cdn.tailwindcss.com"></script>
   <script>
@@ -529,6 +529,10 @@
   <div id="result-modal" class="modal-hidden fixed inset-0 z-50 bg-black/84 backdrop-blur-md items-center justify-center p-4">
     <div class="w-full max-w-[420px] max-h-[86dvh] bg-surface border border-white/15 rounded-3xl shadow-2xl flex flex-col overflow-hidden">
       <div class="modal-scroll-area p-5">
+        <div id="res-photo-wrap" class="mb-3 rounded-2xl overflow-hidden bg-black/70 border border-white/15 aspect-[3/4] max-h-56 mx-auto flex items-center justify-center relative">
+          <img id="res-photo-img" alt="本次評分快照" class="w-full h-full object-contain">
+          <span id="res-photo-tag" class="absolute bottom-2 left-2 px-2 py-0.5 rounded-full bg-black/75 border border-white/15 text-[10px] text-white/90">拍攝快照</span>
+        </div>
         <div class="flex items-start justify-between gap-2 border-b border-white/10 pb-3 mb-3">
           <div>
             <span id="res-badge" class="inline-block px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-appleyellow text-black mb-1">拍攝達標</span>
@@ -776,7 +780,8 @@
       camStream: null,
       persona: 'gf',
       showingOriginal: false,
-      lastScoreCache: null
+      lastScoreCache: null,
+      lastSnapshot: ''
     };
 
     function setModalVisible(id, show) {
@@ -1442,6 +1447,91 @@
       } catch (e) {}
     }
 
+    function captureShotSnapshot() {
+      try {
+        const vfRect = viewfinder.getBoundingClientRect();
+        const w = 360;
+        const h = 480;
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#141417';
+        ctx.fillRect(0, 0, w, h);
+
+        const brightness = Math.max(0.32, Math.min(1.68, 1 + state.ev * 0.34));
+        const visualScale = Math.max(0.5, Math.min(3.0, state.zoom));
+        const scaleRatio = w / Math.max(1, vfRect.width);
+        const tx = state.panX * scaleRatio;
+        const ty = state.panY * scaleRatio;
+
+        ctx.save();
+        ctx.translate(w / 2 + tx, h / 2 + ty);
+        ctx.scale(visualScale, visualScale);
+        ctx.filter = `brightness(${brightness.toFixed(2)}) contrast(${state.contrast}%) saturate(${state.sat}%)`;
+
+        if (state.camActive) {
+          const video = document.getElementById('webcam-video');
+          if (video && video.readyState >= 2) {
+            const vw = video.videoWidth || w;
+            const vh = video.videoHeight || h;
+            const targetRatio = w / h;
+            const srcRatio = vw / vh;
+            let sx = 0, sy = 0, sw = vw, sh = vh;
+            if (srcRatio > targetRatio) {
+              sw = vh * targetRatio;
+              sx = (vw - sw) / 2;
+            } else {
+              sh = vw / targetRatio;
+              sy = (vh - sh) / 2;
+            }
+            ctx.drawImage(video, sx, sy, sw, sh, -w / 2, -h / 2, w, h);
+          }
+        } else if (state.hasRealPhoto) {
+          const img = document.getElementById('user-photo');
+          if (img && img.complete && img.naturalWidth > 0) {
+            const iw = img.naturalWidth;
+            const ih = img.naturalHeight;
+            const targetRatio = w / h;
+            const srcRatio = iw / ih;
+            let sx = 0, sy = 0, sw = iw, sh = ih;
+            if (srcRatio > targetRatio) {
+              sw = ih * targetRatio;
+              sx = (iw - sw) / 2;
+            } else {
+              sh = iw / targetRatio;
+              sy = (ih - sh) / 2;
+            }
+            ctx.drawImage(img, sx, sy, sw, sh, -w / 2, -h / 2, w, h);
+          }
+        } else {
+          const svgEl = document.querySelector('#demo-svg-container svg');
+          if (svgEl) {
+            const xml = new XMLSerializer().serializeToString(svgEl);
+            const dataUrl = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(xml);
+            state.lastSnapshot = dataUrl;
+            ctx.restore();
+            return dataUrl;
+          }
+        }
+        ctx.restore();
+
+        if (state.temp > 0) {
+          ctx.fillStyle = `rgba(255, 185, 70, ${(state.temp / 50) * 0.35})`;
+          ctx.fillRect(0, 0, w, h);
+        } else if (state.temp < 0) {
+          ctx.fillStyle = `rgba(70, 150, 255, ${(Math.abs(state.temp) / 50) * 0.35})`;
+          ctx.fillRect(0, 0, w, h);
+        }
+
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+        state.lastSnapshot = dataUrl;
+        return dataUrl;
+      } catch (e) {
+        return '';
+      }
+    }
+
     function takeShot() {
       playShutterSound();
       const flash = document.getElementById('shutter-flash-layer');
@@ -1449,6 +1539,7 @@
       void flash.offsetWidth;
       flash.classList.add('shutter-flash');
       document.getElementById('adjust-drawer').classList.add('hidden');
+      captureShotSnapshot();
       if (state.camActive) {
         calculateAndShowScore();
         toastMsg('已保留即時鏡頭畫面，可直接調整後再按快門');
@@ -1557,6 +1648,15 @@
     }
 
     function renderScoreModal(data) {
+      const photoImg = document.getElementById('res-photo-img');
+      const photoTag = document.getElementById('res-photo-tag');
+      if (photoImg) {
+        photoImg.src = state.lastSnapshot || '';
+        photoImg.classList.toggle('hidden', !state.lastSnapshot);
+      }
+      if (photoTag) {
+        photoTag.textContent = state.camActive ? '即時鏡頭快照' : (state.hasRealPhoto ? '換照快照' : '底稿快照');
+      }
       document.getElementById('res-title').textContent = units[state.unit].title;
       document.getElementById('res-score').textContent = data.total;
       document.getElementById('res-badge').textContent = data.passed ? '拍攝達標' : '可再微調';
